@@ -1,1 +1,36 @@
 # Chạy riêng lịch cào tỷ giá (ví dụ 17:00)
+name: Daily USD/VND Crawler
+
+on:
+  schedule:
+    - cron: "0 10 * * 1-5"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  crawl-fx:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run FX crawler
+        run: python scripts/crawl_fx.py
+
+      - name: Commit and push data
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add data/raw/usd_vnd_raw.csv
+          git diff --staged --quiet || git commit -m "Update USD/VND raw data"
+          git push
