@@ -32,5 +32,8 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add data/raw/stock_daily_raw.csv
-          git diff --cached --quiet || git commit -m "chore(stock): update daily stock raw data"
-          git push
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(stock): update daily stock raw data"
+            git pull --rebase origin main
+            git push origin main
+          fi
