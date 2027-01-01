@@ -8,8 +8,16 @@ SYMBOLS_FILE = Path("data/symbols.csv")
 OUTPUT_FILE = Path("data/raw/cafef_ratios_2015_2026.csv")
 OUTPUT_FILE.parent.mkdir(parents=True, exist_ok=True)
 
-TARGET_YEARS = [2026, 2022, 2018]
-
+METRIC_MAP = {
+    "Chỉ số giá thị trường trên thu nhập (P/E)": "pe",
+    "Giá trị sổ sách của cổ phiếu (BVPS)": "bvps",
+    "Thu nhập trên mỗi cổ phần của 4 quý gần nhất (EPS)": "eps",
+    "Tỷ suất lợi nhuận gộp biên": "gross_margin",
+    "Tỷ suất lợi nhuận trên vốn chủ sở hữu bình quân (ROEA)": "roea",
+    "Tỷ suất sinh lợi trên doanh thu thuần": "net_margin",
+    "Tỷ suất sinh lợi trên tổng tài sản bình quân (ROAA)": "roaa",
+    "Tỷ số Nợ trên Tổng tài sản": "debt_to_assets",
+}
 
 def load_symbols() -> list[str]:
     df = pd.read_csv(SYMBOLS_FILE)
@@ -33,14 +41,14 @@ def parse_number(val: str) -> float | None:
         return None
 
 
-def parse_cs_table(html: str, symbol: str) -> list[dict]:
+def parse_cs_table(html: str, symbol: str) -> tuple[list[dict], list[int]]:
     soup = BeautifulSoup(html, "lxml")
     tbl = soup.find("table", id="table_cs_cstc")
     if not tbl:
-        return []
+        return [], []
     rows = tbl.find_all("tr")
     if len(rows) < 2:
-        return []
+        return [], []
 
     header_cells = [c.get_text(strip=True) for c in rows[0].find_all(["td", "th"])]
     year_cols = []
@@ -48,6 +56,7 @@ def parse_cs_table(html: str, symbol: str) -> list[dict]:
         if text.isdigit() and 2015 <= int(text) <= 2026:
             year_cols.append((idx, int(text)))
 
+    years = [yr for _, yr in year_cols]
     records = []
     for r in rows[1:]:
         cells = [c.get_text(strip=True) for c in r.find_all(["td", "th"])]
@@ -69,7 +78,7 @@ def parse_cs_table(html: str, symbol: str) -> list[dict]:
                             "source": "cafef",
                         }
                     )
-    return records
+    return records, years
 
 
 def save_incremental(rows: list[dict], path: Path) -> None:
@@ -83,7 +92,7 @@ def save_incremental(rows: list[dict], path: Path) -> None:
         aggfunc="first",
     ).reset_index()
     wide.columns.name = None
-
+    wide = wide.rename(columns=METRIC_MAP)
     if path.exists() and path.stat().st_size > 0:
         old_df = pd.read_csv(path)
         combined = pd.concat([old_df, wide], ignore_index=True)
@@ -111,20 +120,42 @@ if __name__ == "__main__":
             user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
         )
         page = context.new_page()
-        pending = [s for s in symbols if s not in done][:3]
 
         for i, sym in enumerate(pending, start=1):
-            sym_records = []
-            for yr in TARGET_YEARS:
-                url = f"https://s.cafef.vn/bao-cao-tai-chinh/{sym}/IncSta/{yr}/0/0/0/ket-qua-hoat-dong-kinh-doanh.chn"
+            url = f"https://s.cafef.vn/bao-cao-tai-chinh/{sym}/IncSta/2026/0/0/0/ket-qua-hoat-dong-kinh-doanh.chn"
+            try:
                 page.goto(url, wait_until="domcontentloaded", timeout=60000)
-                page.wait_for_timeout(3000)
-                recs = parse_cs_table(page.content(), sym)
+                page.wait_for_timeout(2500)
+            except Exception as e:
+                print(f"[{i}/{len(pending)}] SKIP {sym} (goto error: {e})")
+                continue
+
+            sym_records = []
+            seen_years = set()
+
+            # Trang 1 (mặc định đang hiển thị)
+            recs, yrs = parse_cs_table(page.content(), sym)
+            sym_records.extend(recs)
+            seen_years.update(yrs)
+
+            # Lùi sang các trang 2, 3, 4 bằng hàm JS của CafeF
+            for page_num in [2, 3, 4]:
+                if seen_years and min(seen_years) <= 2015:
+                    break
+                try:
+                    page.evaluate(f"TAI_CHINH.GetChisoTC({page_num})")
+                    page.wait_for_timeout(1500)
+                except Exception:
+                    break
+                recs, yrs = parse_cs_table(page.content(), sym)
+                if not yrs or set(yrs).issubset(seen_years):
+                    break
                 sym_records.extend(recs)
-                time.sleep(0.5)
+                seen_years.update(yrs)
 
             save_incremental(sym_records, OUTPUT_FILE)
-            years_found = sorted({r["year"] for r in sym_records})
-            print(f"[{i}/{len(pending)}] Done {sym}: {len(sym_records)} rows | years: {years_found}")
+            years_found = sorted(seen_years)
+            print(f"[{i}/{len(pending)}] Done {sym}: {len(sym_records)} metrics | years: {years_found}")
+            time.sleep(0.3)
 
         browser.close()
