@@ -1,1 +1,42 @@
 # Chạy bước làm sạch & nạp kho sau khi cào xong
+name: Run ETL Transform
+
+on:
+  schedule:
+    - cron: "0 12 * * 1-5" # 19:00 giờ VN (sau khi crawl_fx và crawl_stock xong)
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  etl:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run ETL transform
+        run: python scripts/etl_transform.py
+
+      - name: Commit & push processed Galaxy Schema tables
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add data/processed/dim_date.csv \
+                  data/processed/dim_industry.csv \
+                  data/processed/dim_company.csv \
+                  data/processed/fact_macro_fx.csv \
+                  data/processed/fact_stock_daily.csv \
+                  data/processed/fact_financial_annual.csv
+          git diff --cached --quiet || git commit -m "chore(etl): refresh Galaxy Schema CSVs"
+          git push
