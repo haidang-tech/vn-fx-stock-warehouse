@@ -4,11 +4,23 @@ import pandas as pd
 from bs4 import BeautifulSoup
 from playwright.sync_api import sync_playwright
 
+SYMBOLS_FILE = Path("data/symbols.csv")
 OUTPUT_FILE = Path("data/raw/cafef_ratios_2015_2026.csv")
 OUTPUT_FILE.parent.mkdir(parents=True, exist_ok=True)
 
-TEST_SYMBOLS = ["VNM", "HPG", "FPT", "MWG", "VIC", "GAS", "MSN", "PNJ", "REE", "DGC"]
 TARGET_YEARS = [2026, 2022, 2018]
+
+
+def load_symbols() -> list[str]:
+    df = pd.read_csv(SYMBOLS_FILE)
+    return df["symbol"].dropna().str.strip().str.upper().drop_duplicates().tolist()
+
+
+def load_done_symbols(path: Path) -> set[str]:
+    if not path.exists() or path.stat().st_size == 0:
+        return set()
+    df = pd.read_csv(path, usecols=["symbol"])
+    return set(df["symbol"].dropna().str.strip().str.upper().unique())
 
 
 def parse_number(val: str) -> float | None:
@@ -64,25 +76,44 @@ def save_incremental(rows: list[dict], path: Path) -> None:
     if not rows:
         return
     df = pd.DataFrame(rows)
+    wide = df.pivot_table(
+        index=["symbol", "year", "source"],
+        columns="metric",
+        values="value",
+        aggfunc="first",
+    ).reset_index()
+    wide.columns.name = None
+
     if path.exists() and path.stat().st_size > 0:
         old_df = pd.read_csv(path)
-        combined = pd.concat([old_df, df], ignore_index=True)
-        combined = combined.drop_duplicates(subset=["symbol", "year", "metric"], keep="last")
+        combined = pd.concat([old_df, wide], ignore_index=True)
+        combined = combined.drop_duplicates(subset=["symbol", "year"], keep="last")
     else:
-        combined = df
-    combined = combined.sort_values(["symbol", "year", "metric"])
+        combined = wide
+
+    combined = combined.sort_values(["symbol", "year"])
     combined.to_csv(path, index=False, encoding="utf-8")
 
 
 if __name__ == "__main__":
+    symbols = load_symbols()
+    done = load_done_symbols(OUTPUT_FILE)
+    pending = [s for s in symbols if s not in done]
+    print(f"Total: {len(symbols)} | Done: {len(done)} | Pending: {len(pending)}")
+
+    if not pending:
+        print("All symbols already crawled.")
+        raise SystemExit(0)
+
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         context = browser.new_context(
             user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
         )
         page = context.new_page()
+        pending = [s for s in symbols if s not in done][:3]
 
-        for sym in TEST_SYMBOLS:
+        for i, sym in enumerate(pending, start=1):
             sym_records = []
             for yr in TARGET_YEARS:
                 url = f"https://s.cafef.vn/bao-cao-tai-chinh/{sym}/IncSta/{yr}/0/0/0/ket-qua-hoat-dong-kinh-doanh.chn"
@@ -94,6 +125,6 @@ if __name__ == "__main__":
 
             save_incremental(sym_records, OUTPUT_FILE)
             years_found = sorted({r["year"] for r in sym_records})
-            print(f"Done {sym}: {len(sym_records)} rows | years: {years_found}")
+            print(f"[{i}/{len(pending)}] Done {sym}: {len(sym_records)} rows | years: {years_found}")
 
         browser.close()

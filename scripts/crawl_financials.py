@@ -6,7 +6,11 @@ import yfinance as yf
 OUTPUT_FILE = Path("data/raw/financial_history_raw.csv")
 OUTPUT_FILE.parent.mkdir(parents=True, exist_ok=True)
 
-TEST_SYMBOLS = ["VNM", "HPG", "FPT", "MWG", "VIC", "GAS", "MSN", "PNJ", "REE", "DGC"]
+SYMBOLS_FILE = Path("data/symbols.csv")
+
+def load_symbols() -> list[str]:
+    df = pd.read_csv(SYMBOLS_FILE)
+    return df["symbol"].dropna().str.strip().str.upper().drop_duplicates().tolist()
 
 
 def get_row(df: pd.DataFrame, candidates: list[str], col) -> float | None:
